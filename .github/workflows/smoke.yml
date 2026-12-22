@@ -1,0 +1,60 @@
+name: smoke
+
+# CPU-only smoke checks for dependency updates. Dependabot security PRs are
+# merged automatically once this passes (remediation-path: auto-merge), so it
+# installs the package from setup.py (the manifest Dependabot edits) and
+# exercises the code paths the pinned dependencies feed: every module that
+# doesn't need Isaac imports, the teacher (PPO) and student (multi-expert
+# DAgger + PPO) networks take update steps on synthetic rollouts and round-trip
+# a checkpoint, the deploy policy exports to ONNX and matches in onnxruntime,
+# and the Warp depth ray-casting kernel runs on the CPU.
+# Isaac Sim / Isaac Lab (setup.sh) need an NVIDIA RTX GPU, so simulation,
+# GPU/CUDA kernels and real training are not covered.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # setup.sh creates a Python 3.10 environment.
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.10"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.17"
+          # The torch wheels are large; re-downloading them is faster than
+          # restoring them from the Actions cache.
+          enable-cache: false
+
+      - name: Install (setup.sh step 4, without Isaac Sim / Isaac Lab)
+        # `pip install -e .` as in setup.sh. --torch-backend cpu takes torch
+        # from the PyTorch CPU index at the exact version setup.py pins
+        # (torch==X matches X+cpu), which skips the multi-GB CUDA wheels.
+        run: |
+          uv venv --python "$(command -v python)" .venv
+          uv pip install --python .venv --torch-backend cpu -e . pytest
+          uv pip list --python .venv
+
+      - name: Smoke tests
+        run: .venv/bin/python -m pytest -v -p no:cacheprovider
